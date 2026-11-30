@@ -16,6 +16,8 @@ export type RuntimeStatusSlice = {
   /** Effective paired device id per environment; health and transport writes keep its identity. */
   pairedDeviceIdByEnvironmentId: PairedDeviceIds
   removedRuntimeEnvironmentIds: ReadonlySet<string>
+  /** Lists saved servers; setRuntimeEnvironments drops the answer if a later-requested list already published. */
+  listRuntimeEnvironments: () => Promise<PublicKnownRuntimeEnvironment[]>
   setRuntimeEnvironments: (environments: readonly PublicKnownRuntimeEnvironment[]) => void
   setRuntimeEnvironmentStatus: (
     environmentId: string,

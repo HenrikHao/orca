@@ -67,6 +67,7 @@ export function createOrcadAccountServices(args: {
   })
   args.registerCleanup(() => {
     services.rateLimits.stop()
+    services.claudeRuntimeAuth.router.settingsSync.close()
     args.setClaudeStatusLineListener(null)
   })
   const { codexRuntimeHome } = services

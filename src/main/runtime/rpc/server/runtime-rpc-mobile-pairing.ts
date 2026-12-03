@@ -9,6 +9,7 @@ import { NETWORK_EXPOSURE_FAILED_GUIDANCE } from './pairing/network/network-expo
 import { createOwnerPairingOffer } from './pairing/pairing-offer-requests'
 import { createDelegatedPhoneServerOffer } from './pairing/delegated-phone-server-offers'
 import type { DeviceEntry } from './pairing/device-entry'
+import { matchesDeviceToken } from './pairing/device-token-hash'
 import type { RuntimePairingReach } from '../../../../shared/remote-runtime/pairing/runtime-pairing-reach'
 import type { PairingAdminRpcContext, RpcContext } from '../core'
 import { RuntimeRpcPairing } from './runtime-rpc-pairing'
@@ -222,9 +223,9 @@ export class RuntimeRpcMobilePairing extends RuntimeRpcPairing {
         message: 'Orca Relay is not available on this host'
       })
     }
-    const device = this.deviceRegistry?.getDevice(direct.deviceId)
+    const deviceToken = this.deviceRegistry?.getSessionToken(direct.deviceId)
     const publicKeyB64 = this.getE2EEPublicKey()
-    if (!device?.token || !publicKeyB64) {
+    if (!deviceToken || !publicKeyB64) {
       return refuseAutomaticWithoutRelay({
         code: 'e2ee_key_unavailable',
         stage: 'e2ee_missing',
@@ -233,7 +234,7 @@ export class RuntimeRpcMobilePairing extends RuntimeRpcPairing {
     }
     let relayPairing: Awaited<ReturnType<MobileRelayPairingProvider['createPairingRelay']>>
     try {
-      relayPairing = await relayProvider.createPairingRelay(device.deviceId)
+      relayPairing = await relayProvider.createPairingRelay(direct.deviceId)
     } catch (error) {
       // Provider errors may contain credentials/metadata; log validated codes only.
       const relayFailure = mobileRelayMintFailureFromUnknown({
@@ -245,22 +246,22 @@ export class RuntimeRpcMobilePairing extends RuntimeRpcPairing {
       console.warn(`[runtime] Failed to create Relay pairing invite: ${relayFailure.code}`)
       return refuseAutomaticWithoutRelay(relayFailure)
     }
-    const currentDevice = this.deviceRegistry?.getDevice(device.deviceId)
+    const currentDevice = this.deviceRegistry?.getDevice(direct.deviceId)
     if (
       generation !== this.mobilePairingOfferGeneration ||
       relayProvider !== this.mobileRelayPairingProvider ||
-      currentDevice?.token !== device.token ||
-      this.deviceRegistry?.getMobilePairingConnectionMode(device.deviceId) !== 'automatic'
+      !(currentDevice && matchesDeviceToken(currentDevice, deviceToken)) ||
+      this.deviceRegistry?.getMobilePairingConnectionMode(direct.deviceId) !== 'automatic'
     ) {
-      this.queueOrRetainRelayDeviceRevoke(device.deviceId, relayPairing.binding)
+      this.queueOrRetainRelayDeviceRevoke(direct.deviceId, relayPairing.binding)
       if (createdNewPendingDevice) {
         this.discardPendingMobilePairingDevice(direct.deviceId)
       }
       return this.relayPairingRequestSuperseded()
     }
     try {
-      if (!this.setMobileRelayBinding(device.deviceId, relayPairing.binding)) {
-        this.queueOrRetainRelayDeviceRevoke(device.deviceId, relayPairing.binding)
+      if (!this.setMobileRelayBinding(direct.deviceId, relayPairing.binding)) {
+        this.queueOrRetainRelayDeviceRevoke(direct.deviceId, relayPairing.binding)
         return refuseAutomaticWithoutRelay({
           code: 'relay_binding_failed',
           stage: 'binding_failed',
@@ -269,7 +270,7 @@ export class RuntimeRpcMobilePairing extends RuntimeRpcPairing {
       }
     } catch (error) {
       console.warn('[runtime] Failed to persist Relay pairing binding:', error)
-      this.queueOrRetainRelayDeviceRevoke(device.deviceId, relayPairing.binding)
+      this.queueOrRetainRelayDeviceRevoke(direct.deviceId, relayPairing.binding)
       return refuseAutomaticWithoutRelay({
         code: 'relay_binding_failed',
         stage: 'binding_failed',
@@ -282,9 +283,9 @@ export class RuntimeRpcMobilePairing extends RuntimeRpcPairing {
       pairingUrl: encodePairingOffer({
         v: PAIRING_OFFER_VERSION,
         endpoint: direct.endpoint,
-        deviceToken: device.token,
+        deviceToken,
         publicKeyB64,
-        pairedDeviceId: device.deviceId,
+        pairedDeviceId: direct.deviceId,
         scope: 'mobile',
         relay: relayPairing.relay
       })

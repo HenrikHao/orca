@@ -16,7 +16,6 @@ export function fenceDesktopCore(core: DesktopCore, releaseAgentAwake: () => voi
   core.repoMaintenanceShutdown = awaitPackedRefsLockRelease()
   // Delay PTY cleanup until scrollback capture; exit events otherwise unmount the renderer callbacks.
   core.rateLimits?.stop()
-  core.claudeRuntimeAuth?.router.settingsSync.close()
   // History GC is idempotent and rescheduled next launch; a vetoed quit costs only a deferred sweep.
   cancelHistoryGc()
 }

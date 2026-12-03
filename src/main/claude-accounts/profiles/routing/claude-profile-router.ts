@@ -57,7 +57,7 @@ export class ClaudeProfileRouter {
   readonly settingsSync = new ClaudeSettingsFanOut({
     accountIds: () => this.args.getSettings().claudeManagedAccounts.map((account) => account.id),
     describe: (accountId) => this.describe(accountId),
-    setUp: (profile) => this.setUp(profile)
+    setUpFresh: (profile) => this.setUp(profile, true)
   })
   private env: NodeJS.ProcessEnv
   private readonly envReady: Promise<unknown>
@@ -228,8 +228,11 @@ export class ClaudeProfileRouter {
     })
   }
 
-  private setUp(profile: ClaudeProfileDescriptor): Promise<ClaudeProfileSetupReport> {
-    return this.setups.request(profile.accountId, () => this.runSetup(profile))
+  private setUp(
+    profile: ClaudeProfileDescriptor,
+    fresh = false
+  ): Promise<ClaudeProfileSetupReport> {
+    return this.setups.request(profile.accountId, () => this.runSetup(profile), fresh)
   }
 
   /** Keep every prepared account's settings in step with System default's settings.json. */

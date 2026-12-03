@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeProfileRouter } from './claude-profile-router'
+import { ClaudeProfileSetupRuns } from './claude-profile-setup-runs'
 import { provisionClaudeAccountProfile } from '../setup/claude-profile-setup'
 import type { ClaudeManagedAccount } from '../../../../shared/agent-accounts/managed-account-types'
 
@@ -14,6 +15,7 @@ const roots: string[] = []
 const routers: ClaudeProfileRouter[] = []
 
 afterEach(() => {
+  vi.restoreAllMocks()
   routers.splice(0).forEach((router) => router.settingsSync.close())
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }))
 })
@@ -109,12 +111,23 @@ describe('Claude settings fan-out', () => {
       return new Promise((resolve) => (release = resolve))
     })
     const first = host.router.prepareAccount('acct-0')
+    const joined = host.router.prepareAccount('acct-0')
     await firstRunRead
+    expect(host.stats.runs).toBe(1)
+
     host.save(2)
-    const second = host.router.prepareAccount('acct-0')
+    const requests = vi.spyOn(ClaudeProfileSetupRuns.prototype, 'request')
+    void host.router.startSettingsSync()
+    await vi.waitFor(() =>
+      expect(requests).toHaveBeenCalledWith('acct-0', expect.any(Function), true)
+    )
+    // A launch arriving after the save shares the rerun, not the run that read the old file.
+    const afterSave = host.router.prepareAccount('acct-0')
     release()
-    await Promise.all([first, second])
+    await afterSave
     expect(host.accountValue('acct-0')).toBe(2)
+    await Promise.all([first, joined])
+    expect(host.stats.runs).toBe(2)
   })
 
   it('stops syncing on quit', async () => {

@@ -1,41 +1,37 @@
 import { watch, type FSWatcher } from 'node:fs'
-import { access } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { claudeProfileMarkerPath, type ClaudeProfileDescriptor } from '../claude-profile-paths'
 
 const SETTINGS_FILE = 'settings.json'
 
 /** Re-run account setup, one account at a time, when System default's settings.json changes. */
 export class ClaudeSettingsFanOut {
+  private settingsDir: string | null = null
   private watcher: FSWatcher | null = null
   private timer: NodeJS.Timeout | null = null
   private pass: Promise<void> | null = null
   private dirty = false
   private closed = false
+  // Bytes the last pass synced; a save that leaves them unchanged starts no pass.
+  private synced: string | null = null
 
   constructor(
     private readonly args: {
       accountIds: () => string[]
       describe: (accountId: string) => ClaudeProfileDescriptor
-      setUp: (profile: ClaudeProfileDescriptor) => Promise<unknown>
+      /** Must not reuse a run that may have read the settings before this request. */
+      setUpFresh: (profile: ClaudeProfileDescriptor) => Promise<unknown>
       debounceMs?: number
     }
   ) {}
 
   start(settingsDir: string): void {
-    if (this.closed || this.watcher) {
+    if (this.closed || this.settingsDir) {
       return
     }
-    try {
-      // Watch the folder: editors and Claude save by renaming over the file, which ends a file watch.
-      this.watcher = watch(settingsDir, (_event, name) => {
-        if (!name || name.toString() === SETTINGS_FILE) {
-          this.schedule()
-        }
-      })
-      this.watcher.on('error', () => this.stopWatching())
-    } catch {
-      // A missing folder has nothing to sync; launches still refresh their account.
-    }
+    this.settingsDir = settingsDir
+    this.watchFolder(settingsDir)
     void this.request()
   }
 
@@ -56,7 +52,33 @@ export class ClaudeSettingsFanOut {
 
   close(): void {
     this.closed = true
-    this.stopWatching()
+    this.watcher?.close()
+    this.watcher = null
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+  }
+
+  // Watch the folder: editors and Claude save by renaming over the file, which ends a file watch.
+  private watchFolder(dir: string): void {
+    if (this.watcher || this.closed) {
+      return
+    }
+    try {
+      const watcher = watch(dir, (_event, name) => {
+        if (!name || name.toString() === SETTINGS_FILE) {
+          this.schedule()
+        }
+      })
+      watcher.on('error', () => {
+        watcher.close()
+        this.watcher = null
+      })
+      this.watcher = watcher
+    } catch {
+      // A missing folder has nothing to sync yet; the next pass or launch tries again.
+    }
   }
 
   private schedule(): void {
@@ -70,18 +92,18 @@ export class ClaudeSettingsFanOut {
     this.timer.unref?.()
   }
 
-  private stopWatching(): void {
-    this.watcher?.close()
-    this.watcher = null
-    if (this.timer) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
-  }
-
   private async runPasses(): Promise<void> {
+    const dir = this.settingsDir
+    if (!dir) {
+      return
+    }
     do {
       this.dirty = false
+      const source = await readFile(join(dir, SETTINGS_FILE), 'utf8').catch(() => '')
+      if (source === this.synced) {
+        continue
+      }
+      this.synced = source
       for (const accountId of this.args.accountIds()) {
         if (this.closed) {
           return
@@ -91,6 +113,8 @@ export class ClaudeSettingsFanOut {
         })
       }
     } while (this.dirty && !this.closed)
+    // Setup can create a folder that was missing at startup.
+    this.watchFolder(dir)
   }
 
   private async syncAccount(accountId: string): Promise<void> {
@@ -101,7 +125,7 @@ export class ClaudeSettingsFanOut {
       () => false
     )
     if (prepared && !this.closed) {
-      await this.args.setUp(profile)
+      await this.args.setUpFresh(profile)
     }
   }
 }

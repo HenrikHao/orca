@@ -60,6 +60,8 @@ function stopNativeObserversAndTray(updateQuitInProgress: boolean): void {
       { message: 'will-quit cleanup for update install; daemonTeardown=disconnect' }
     )
   }
+  // After renderer vetoes, so a cancelled quit keeps settings sync running.
+  state.core.claudeRuntimeAuth?.router.settingsSync.close()
   // Remove the Windows tray icon only after renderer vetoes are past.
   destroySystemTray()
   setUnreadDockBadgeCount(0)

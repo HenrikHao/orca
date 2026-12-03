@@ -6,6 +6,9 @@ import { ClaudeProfileRouter } from './claude-profile-router'
 import { ClaudeProfileSetupRuns } from './claude-profile-setup-runs'
 import { provisionClaudeAccountProfile } from '../setup/claude-profile-setup'
 import type { ClaudeManagedAccount } from '../../../../shared/agent-accounts/managed-account-types'
+import type { ClaudeProfileSetupReport } from '../setup/claude-profile-setup'
+import type { ClaudeProfileSetupJob } from '../setup/claude-profile-setup-worker'
+import { createClaudeProfileReport } from '../claude-profile-report'
 
 vi.mock('../../../claude/agent-view/agent-view-service', () => ({
   getClaudeAgentViewService: () => ({ prepareProfile: async () => {} })
@@ -31,8 +34,9 @@ function setUpHost(accountCount: number) {
   const ids = Array.from({ length: accountCount }, (_, index) => `acct-${index}`)
   let running = 0
   const stats = { runs: 0, maxRunning: 0 }
-  // Runs the real setup in-process; `afterRun` lets a test hold a run after it read settings.
-  let afterRun: () => Promise<void> = async () => {}
+  // Runs the real setup in-process unless a test stands in for the next full setup.
+  let nextFullSetup: ((job: ClaudeProfileSetupJob) => Promise<ClaudeProfileSetupReport>) | null =
+    null
   const router = new ClaudeProfileRouter({
     dataRoot: join(root, 'data'),
     userHome,
@@ -56,9 +60,10 @@ function setUpHost(accountCount: number) {
       stats.runs += 1
       stats.maxRunning = Math.max(stats.maxRunning, ++running)
       try {
-        const report = await provisionClaudeAccountProfile({ ...job, installHooks: null })
-        await afterRun()
-        return report
+        const standIn = job.settingsOnly ? null : nextFullSetup
+        nextFullSetup = null
+        return await (standIn?.(job) ??
+          provisionClaudeAccountProfile({ ...job, installHooks: null }))
       } finally {
         running -= 1
       }
@@ -73,7 +78,9 @@ function setUpHost(accountCount: number) {
     save,
     stats,
     accountValue,
-    holdAfterRun: (hold: typeof afterRun) => (afterRun = hold)
+    settingsPath,
+    standInForNextFullSetup: (standIn: NonNullable<typeof nextFullSetup>) =>
+      (nextFullSetup = standIn)
   }
 }
 
@@ -84,7 +91,7 @@ describe('Claude settings fan-out', () => {
       await host.router.prepareAccount(id)
     }
     host.stats.runs = 0
-    void host.router.startSettingsSync()
+    void host.router.settingsSync.start()
     await vi.waitFor(() => expect(host.stats.runs).toBe(count), { timeout: 10_000 })
 
     host.save(2)
@@ -102,38 +109,33 @@ describe('Claude settings fan-out', () => {
 
   it('a save during a running setup is not lost', async () => {
     const host = setUpHost(1)
+    await host.router.prepareAccount('acct-0')
     let release!: () => void
-    let ranOnce!: () => void
-    const firstRunRead = new Promise<void>((resolve) => (ranOnce = resolve))
-    host.holdAfterRun(() => {
-      host.holdAfterRun(async () => {})
-      ranOnce()
-      return new Promise((resolve) => (release = resolve))
+    let readOld!: () => void
+    const oldRead = new Promise<void>((resolve) => (readOld = resolve))
+    // A full setup that read the settings before the save and writes them after it.
+    host.standInForNextFullSetup(async (job) => {
+      const old = readFileSync(host.settingsPath, 'utf8')
+      readOld()
+      await new Promise<void>((resolve) => (release = resolve))
+      writeFileSync(join(job.profile.home, 'settings.json'), old)
+      return { outcome: 'prepared', ...createClaudeProfileReport() }
     })
-    const first = host.router.prepareAccount('acct-0')
-    const joined = host.router.prepareAccount('acct-0')
-    await firstRunRead
-    expect(host.stats.runs).toBe(1)
-
+    const launch = host.router.prepareAccount('acct-0')
+    await oldRead
     host.save(2)
-    const requests = vi.spyOn(ClaudeProfileSetupRuns.prototype, 'request')
-    void host.router.startSettingsSync()
-    await vi.waitFor(() =>
-      expect(requests).toHaveBeenCalledWith('acct-0', expect.any(Function), true)
-    )
-    // A launch arriving after the save shares the rerun, not the run that read the old file.
-    const afterSave = host.router.prepareAccount('acct-0')
+    const settled = vi.spyOn(ClaudeProfileSetupRuns.prototype, 'settled')
+    void host.router.settingsSync.start()
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledWith('acct-0'))
     release()
-    await afterSave
-    expect(host.accountValue('acct-0')).toBe(2)
-    await Promise.all([first, joined])
-    expect(host.stats.runs).toBe(2)
+    await launch
+    await vi.waitFor(() => expect(host.accountValue('acct-0')).toBe(2))
   })
 
   it('stops syncing on quit', async () => {
     const host = setUpHost(1)
     await host.router.prepareAccount('acct-0')
-    void host.router.startSettingsSync()
+    void host.router.settingsSync.start()
     await vi.waitFor(() => expect(host.stats.runs).toBe(2), { timeout: 10_000 })
     host.router.settingsSync.close()
     host.save(2)

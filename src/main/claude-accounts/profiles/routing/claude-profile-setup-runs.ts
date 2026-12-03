@@ -1,38 +1,28 @@
-type Slot<T> = { running: Promise<T>; rerun?: Promise<T> }
-
 const ignore = (): void => {}
 
-/** One setup per account at a time. Callers share the queued or running setup; a `fresh` request
- *  (settings saved after the run read them) queues one rerun that every later caller shares. */
+/** One setup per account at a time; callers during a run share it. */
 export class ClaudeProfileSetupRuns<T> {
-  private readonly slots = new Map<string, Slot<T>>()
+  private readonly runs = new Map<string, Promise<T>>()
 
-  request(accountId: string, run: () => Promise<T>, fresh = false): Promise<T> {
-    const slot = this.slots.get(accountId)
-    if (!slot) {
-      return this.start(accountId, run)
+  request(accountId: string, run: () => Promise<T>): Promise<T> {
+    const running = this.runs.get(accountId)
+    if (running) {
+      return running
     }
-    if (fresh) {
-      slot.rerun ??= slot.running.then(ignore, ignore).then(() => this.start(accountId, run))
-    }
-    return slot.rerun ?? slot.running
-  }
-
-  /** Settles once no setup for the account is running or queued. */
-  async settled(accountId: string): Promise<void> {
-    for (let slot = this.slots.get(accountId); slot; slot = this.slots.get(accountId)) {
-      await (slot.rerun ?? slot.running).then(ignore, ignore)
-    }
-  }
-
-  private start(accountId: string, run: () => Promise<T>): Promise<T> {
-    const slot: Slot<T> = { running: run() }
-    this.slots.set(accountId, slot)
-    void slot.running.then(ignore, ignore).then(() => {
-      if (!slot.rerun && this.slots.get(accountId) === slot) {
-        this.slots.delete(accountId)
+    const started = run()
+    this.runs.set(accountId, started)
+    void started.then(ignore, ignore).then(() => {
+      if (this.runs.get(accountId) === started) {
+        this.runs.delete(accountId)
       }
     })
-    return slot.running
+    return started
+  }
+
+  /** Settles once no run for the account is in flight, including one started while waiting. */
+  async settled(accountId: string): Promise<void> {
+    for (let run = this.runs.get(accountId); run; run = this.runs.get(accountId)) {
+      await run.then(ignore, ignore)
+    }
   }
 }

@@ -55,9 +55,12 @@ export class ClaudeProfileRouter {
   readonly pointerPath: string
   private readonly setups = new ClaudeProfileSetupRuns<ClaudeProfileSetupReport>()
   readonly settingsSync = new ClaudeSettingsFanOut({
+    // The login shell env can set CLAUDE_CONFIG_DIR.
+    settingsDir: () => this.envReady.then(() => this.systemDefaultHome()),
     accountIds: () => this.args.getSettings().claudeManagedAccounts.map((account) => account.id),
     describe: (accountId) => this.describe(accountId),
-    setUpFresh: (profile) => this.setUp(profile, true)
+    syncSettings: (profile) =>
+      this.setups.settled(profile.accountId).then(() => this.runSetup(profile, true))
   })
   private env: NodeJS.ProcessEnv
   private readonly envReady: Promise<unknown>
@@ -208,7 +211,7 @@ export class ClaudeProfileRouter {
 
   /** Wait for setup before deleting so it cannot recreate the folder. */
   async removeAccount(accountId: string): Promise<void> {
-    await this.setups.settled(accountId)
+    await Promise.all([this.setups.settled(accountId), this.settingsSync.settled(accountId)])
     await removeClaudeAccountFolder(this.args.dataRoot, accountId)
   }
 
@@ -228,28 +231,22 @@ export class ClaudeProfileRouter {
     })
   }
 
-  private setUp(
+  private setUp(profile: ClaudeProfileDescriptor): Promise<ClaudeProfileSetupReport> {
+    return this.setups.request(profile.accountId, () => this.runSetup(profile))
+  }
+
+  private async runSetup(
     profile: ClaudeProfileDescriptor,
-    fresh = false
+    settingsOnly = false
   ): Promise<ClaudeProfileSetupReport> {
-    return this.setups.request(profile.accountId, () => this.runSetup(profile), fresh)
-  }
-
-  /** Keep every prepared account's settings in step with System default's settings.json. */
-  async startSettingsSync(): Promise<void> {
-    // CLAUDE_CONFIG_DIR may come from the login shell.
-    await this.envReady
-    this.settingsSync.start(this.systemDefaultHome())
-  }
-
-  private async runSetup(profile: ClaudeProfileDescriptor): Promise<ClaudeProfileSetupReport> {
     await this.envReady
     const birthProof = pendingAgentHookBirthProof()
-    if (birthProof) {
+    if (birthProof && !settingsOnly) {
       // A profile created by this launch has no route yet; never read it as install-by-default or as off.
       await birthProof
     }
-    const hooks = isAgentStatusHooksEnabledForAgent(this.args.getSettings(), 'claude')
+    const hooks =
+      !settingsOnly && isAgentStatusHooksEnabledForAgent(this.args.getSettings(), 'claude')
     const claudeVersion = hooks ? await probeRecentClaudeCliVersion(resolveClaudeCommand()) : null
     const report = await (this.args.runSetup ?? runClaudeProfileSetupInWorker)({
       dataRoot: this.args.dataRoot,
@@ -257,9 +254,10 @@ export class ClaudeProfileRouter {
       userHome: this.userHome,
       userConfigDir: this.userConfigDir(),
       hooks,
-      claudeVersion: claudeVersion ?? undefined
+      claudeVersion: claudeVersion ?? undefined,
+      settingsOnly
     })
-    if (report.outcome === 'prepared') {
+    if (report.outcome === 'prepared' && !settingsOnly) {
       await getClaudeAgentViewService(this.args.dataRoot).prepareProfile(profile.home)
     }
     if (report.outcome === 'refused' || report.warnings.length > 0) {

@@ -42,7 +42,7 @@ export class ClaudeRuntimeAuthService {
     void this.publishAll().catch((error: unknown) => {
       console.warn('[claude-runtime-auth] Failed to publish the Claude account selection:', error)
     })
-    void this.router.startSettingsSync().catch((error: unknown) => {
+    void this.router.settingsSync.start().catch((error: unknown) => {
       console.warn('[claude-runtime-auth] Failed to start Claude settings sync:', error)
     })
   }

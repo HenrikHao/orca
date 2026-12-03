@@ -1,33 +1,38 @@
 import { watch, type FSWatcher } from 'node:fs'
-import { access, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access } from 'node:fs/promises'
 import { claudeProfileMarkerPath, type ClaudeProfileDescriptor } from '../claude-profile-paths'
 
 const SETTINGS_FILE = 'settings.json'
 
-/** Re-run account setup, one account at a time, when System default's settings.json changes. */
+/** Sync System default's settings.json into every prepared account, one at a time, at start and on save. */
 export class ClaudeSettingsFanOut {
   private settingsDir: string | null = null
   private watcher: FSWatcher | null = null
   private timer: NodeJS.Timeout | null = null
   private pass: Promise<void> | null = null
   private dirty = false
+  private started = false
   private closed = false
-  // Bytes the last pass synced; a save that leaves them unchanged starts no pass.
-  private synced: string | null = null
+  private active: { accountId: string; run: Promise<unknown> } | null = null
 
   constructor(
     private readonly args: {
+      settingsDir: () => Promise<string>
       accountIds: () => string[]
       describe: (accountId: string) => ClaudeProfileDescriptor
-      /** Must not reuse a run that may have read the settings before this request. */
-      setUpFresh: (profile: ClaudeProfileDescriptor) => Promise<unknown>
+      /** Must run after any setup in flight, which may have read the settings before a save. */
+      syncSettings: (profile: ClaudeProfileDescriptor) => Promise<unknown>
       debounceMs?: number
     }
   ) {}
 
-  start(settingsDir: string): void {
-    if (this.closed || this.settingsDir) {
+  async start(): Promise<void> {
+    if (this.closed || this.started) {
+      return
+    }
+    this.started = true
+    const settingsDir = await this.args.settingsDir()
+    if (this.closed) {
       return
     }
     this.settingsDir = settingsDir
@@ -48,6 +53,13 @@ export class ClaudeSettingsFanOut {
       this.pass = null
     })
     return this.pass
+  }
+
+  /** Settles once no sync into the account is running. */
+  async settled(accountId: string): Promise<void> {
+    while (this.active?.accountId === accountId) {
+      await this.active.run.catch(() => {})
+    }
   }
 
   close(): void {
@@ -99,18 +111,16 @@ export class ClaudeSettingsFanOut {
     }
     do {
       this.dirty = false
-      const source = await readFile(join(dir, SETTINGS_FILE), 'utf8').catch(() => '')
-      if (source === this.synced) {
-        continue
-      }
-      this.synced = source
       for (const accountId of this.args.accountIds()) {
         if (this.closed) {
           return
         }
-        await this.syncAccount(accountId).catch((error: unknown) => {
+        const run = this.syncAccount(accountId)
+        this.active = { accountId, run }
+        await run.catch((error: unknown) => {
           console.warn('[claude-profile] Could not sync settings into a Claude account:', error)
         })
+        this.active = null
       }
     } while (this.dirty && !this.closed)
     // Setup can create a folder that was missing at startup.
@@ -119,13 +129,16 @@ export class ClaudeSettingsFanOut {
 
   private async syncAccount(accountId: string): Promise<void> {
     const profile = this.args.describe(accountId)
-    // Accounts that never finished setup get it when first used.
-    const prepared = await access(claudeProfileMarkerPath(profile)).then(
-      () => true,
-      () => false
-    )
+    // Accounts that never finished setup, or are being removed, are left to launch setup.
+    const exists = (path: string): Promise<boolean> =>
+      access(path).then(
+        () => true,
+        () => false
+      )
+    const prepared =
+      (await exists(claudeProfileMarkerPath(profile))) && (await exists(profile.home))
     if (prepared && !this.closed) {
-      await this.args.setUpFresh(profile)
+      await this.args.syncSettings(profile)
     }
   }
 }

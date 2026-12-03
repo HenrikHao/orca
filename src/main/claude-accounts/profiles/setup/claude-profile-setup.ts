@@ -28,9 +28,15 @@ export async function provisionClaudeAccountProfile(args: {
   /** Runs after settings are copied so hook entries survive; null disables installation. */
   installHooks: ((target: { configDir: string }) => AgentHookInstallStatus) | null
   platform?: NodeJS.Platform
+  /** Refresh only settings.json in an account that finished setup; never creates one. */
+  settingsOnly?: boolean
 }): Promise<ClaudeProfileSetupReport> {
   const platform = args.platform ?? process.platform
   const report = createClaudeProfileReport()
+  const firstSetup = !existsSync(claudeProfileMarkerPath(args.profile))
+  if (args.settingsOnly && firstSetup) {
+    return { outcome: 'refused', ...report }
+  }
   let markSetUp: () => void
   try {
     if (args.profile.target.runtime === 'wsl' && platform === 'win32') {
@@ -47,13 +53,14 @@ export async function provisionClaudeAccountProfile(args: {
     warnClaudeProfile(report, 'profile', error)
     return { outcome: 'refused', ...report }
   }
-  const firstSetup = !existsSync(claudeProfileMarkerPath(args.profile))
   const home = args.profile.home
   const shared = { profileHome: home, userHome: args.userHome, userConfigDir: args.userConfigDir }
-  for (const step of [
-    () => shareClaudeProfileHistory({ ...shared, platform }),
-    () => provisionClaudeProfile({ ...shared, platform, firstSetup })
-  ]) {
+  const provision = (): Promise<ClaudeProfileReport> =>
+    provisionClaudeProfile({ ...shared, platform, firstSetup, settingsOnly: args.settingsOnly })
+  const steps = args.settingsOnly
+    ? [provision]
+    : [() => shareClaudeProfileHistory({ ...shared, platform }), provision]
+  for (const step of steps) {
     try {
       const part = await step()
       Object.assign(report.surfaces, part.surfaces)
@@ -61,6 +68,9 @@ export async function provisionClaudeAccountProfile(args: {
     } catch (error) {
       warnClaudeProfile(report, 'profile', error)
     }
+  }
+  if (args.settingsOnly) {
+    return { outcome: 'prepared', ...report }
   }
   const installHooks = args.installHooks
   await runClaudeProfileSurface(report, 'hooks', () => {

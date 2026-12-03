@@ -34,6 +34,7 @@ import { isTuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent-co
 import { titleCommandLaunchesInteractiveTui } from '../../../../shared/agent-status/title/interactive-agent-title-command'
 import { isPagerProcess } from '../../../../shared/agent-status/process/pager-process-detection'
 import { hasExplicitIdleTitle } from './tui-idle-evidence'
+import { readKiloComposerText } from '../../../../shared/terminal/input/opencode-composer'
 import type {
   FirstPartyAgentStatus,
   TuiIdleEvaluationInput,
@@ -261,7 +262,13 @@ export function ptyTuiIdleEvidence(
     readQuietReadyBodyEvidence: () =>
       isQuietReadyScreenBody(waitText(), agent, readScreen) && readScreenPainted(),
     readAgentRuleVerdict: () => readAgentRuleVerdict(agent, record, readScreen, waitText),
-    readScreenInputVeto: screenInputVetoReader(source, agent, pty.ptyId),
+    readScreenInputVeto:
+      agent === 'kilo' && firstPartyStatus?.programAtRest
+        ? () => {
+            const cursor = source.readCursorLineContext?.(pty.ptyId, 12)
+            return !cursor || readKiloComposerText(cursor) === null
+          }
+        : screenInputVetoReader(source, agent, pty.ptyId),
     readReusableComposer:
       acceptsMidTurnInput && agent === 'claude'
         ? () => readScreenPainted() && source.hasEmptyInputComposer?.(pty.ptyId) === true

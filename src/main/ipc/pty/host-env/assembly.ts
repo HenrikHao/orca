@@ -1,5 +1,4 @@
 import { applyClaudeAgentViewEnv, stripInheritedClaudePluginDir } from './claude-agent-view'
-import { resolveSetupAgentSequenceLaunchCommand } from '../../../../shared/agent-launch/startup/setup-agent-sequencing'
 import {
   detectExplicitPiAgentKindFromCommand,
   isPiCompatibleAgentType
@@ -38,6 +37,7 @@ import { getClaudeHookPluginDir } from '../../../claude/hooks/claude-hook-plugin
 import { applyManagedDataAccountEnvironment } from '../../../managed-data-accounts/launch-environment'
 import { applyOpenCodeStatusPluginEnv, captureOpenCodeSourceConfig } from './opencode-config'
 import { applyRemoteViewerClipboardEnv } from './remote-viewer-clipboard-env'
+import { prepareAgentLaunchCommandEnv } from './agent-launch-command-env'
 
 /** Mutate host-local PTY environment only for local execution; SSH cannot use these loopback endpoints or filesystem paths. */
 export function buildPtyHostEnv(
@@ -49,7 +49,7 @@ export function buildPtyHostEnv(
   Object.assign(baseEnv, buildConfiguredProxyEnv(opts.networkProxySettings))
 
   const openCodeConfig = captureOpenCodeSourceConfig(baseEnv, opts.userDataPath)
-  const launchCommandHint = resolveSetupAgentSequenceLaunchCommand(baseEnv, opts.launchCommand)
+  const launchCommandHint = prepareAgentLaunchCommandEnv(baseEnv, opts)
   applyManagedDataAccountEnvironment(baseEnv, { ...opts, launchCommand: launchCommandHint })
   applyClaudeAgentViewEnv(baseEnv, opts)
   const explicitPiAgentKind = isPiCompatibleAgentType(opts.launchAgent)

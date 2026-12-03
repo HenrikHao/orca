@@ -286,6 +286,10 @@ export abstract class OrcaRuntimeWithResolveExitWaiters extends OrcaRuntimeWithB
     if (hold) {
       return { kind: hold }
     }
+    const kiloHold = this.readKiloMailboxHold(ptyId)
+    if (kiloHold) {
+      return kiloHold
+    }
     const { verdict, readScreenInputVeto } = this.deliveryTuiVerdict(pty)
     return terminalDeliveryRefusal({
       verdict,

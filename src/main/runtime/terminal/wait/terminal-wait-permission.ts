@@ -30,6 +30,8 @@ import {
 import { selectFreshExplicitAgentStatusRow } from '../../workspaces/process-listing/runtime-hook-agent-row-selection'
 import { isClaudeDialogHoldingPane } from './claude-open-dialog-hold'
 import { isHeadlessScreenLagging } from './blocked-tail-screen-clear'
+import { readKiloComposerText } from '../../../../shared/terminal/input/opencode-composer'
+import type { MailboxDeliveryHold } from '../../orchestration/mailbox/delivery-hold/mailbox-delivery-hold'
 
 import type { OrcaRuntimeWithStopExactTerminalsForWorktree } from '../stop/worktree-terminal-stop-targets'
 
@@ -187,12 +189,31 @@ export abstract class OrcaRuntimeWithResolveAuthoritativeTerminalWaitPermission 
   }
 
   protected isPtyAwaitingUserInput(ptyId: string): boolean {
+    if (
+      this.ptyTitleTrackersByPtyId.get(ptyId)?.programActivity === 'permission' &&
+      this.getPaneAgentForTuiIdle(ptyId) === 'kilo'
+    ) {
+      return true
+    }
     const join = this.readHookRowJoinForPty(ptyId)
     return isClaudeDialogHoldingPane({
       row: join ? selectFreshExplicitAgentStatusRow(join) : null,
       respawnedAt: this.agentPromptExplicitStatusFloorByPtyId.get(ptyId),
       readScreenLines: () => this.readLiveTerminalScreenLines(ptyId)
     })
+  }
+
+  protected readKiloMailboxHold(ptyId: string): MailboxDeliveryHold | null {
+    const activity = this.ptyTitleTrackersByPtyId.get(ptyId)?.programActivity
+    if (!activity || this.getPaneAgentForTuiIdle(ptyId) !== 'kilo') {
+      return null
+    }
+    if (activity !== 'idle') {
+      return { kind: 'unsettled' }
+    }
+    const cursor = this.readCaughtUpCursor(ptyId, 12)
+    const text = cursor ? readKiloComposerText(cursor) : null
+    return text === '' ? null : { kind: text === null ? 'unsettled' : 'draft' }
   }
 
   private readHookRowJoinForPty(ptyId: string): {

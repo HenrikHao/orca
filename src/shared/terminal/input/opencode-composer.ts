@@ -17,6 +17,20 @@ export function openCodeComposerHoldsDraft(context: TerminalCursorContext): bool
 /** The draft OpenCode's composer shows, its rows joined by spaces; null for an empty box, its
  *  placeholder, or a cursor outside a box laid out as OpenCode's. */
 export function readOpenCodeComposerDraft(context: TerminalCursorContext): string | null {
+  return readOpenCodeComposerText(context, 'opencode') || null
+}
+
+/** Return the contents of the focused Kilo agent composer, or null outside it. */
+export function readKiloComposerText(context: TerminalCursorContext): string | null {
+  return readOpenCodeComposerText(context, 'kilo')
+}
+
+const KILO_PLACEHOLDER = /^Ask anything\.\.\.(?: "[^"]*"?)?$/
+
+function readOpenCodeComposerText(
+  context: TerminalCursorContext,
+  agent: 'opencode' | 'kilo'
+): string | null {
   const cursorIndex = context.rows.length - 1
   const column = (context.rows[cursorIndex] ?? '').indexOf(OPENCODE_BOX_GUTTER)
   const inBox = (row: string | undefined): boolean =>
@@ -46,6 +60,9 @@ export function readOpenCodeComposerDraft(context: TerminalCursorContext): strin
   if (cursorLine === 0 || rows[0] || spacer <= cursorLine || spacer === rows.length - 1) {
     return null
   }
+  if (agent === 'kilo' && /^Shell(?:\s|$)/.test(rows[spacer + 1])) {
+    return null
+  }
   const textarea = rows.slice(1, spacer)
   // The placeholder wraps onto more rows in a narrow box.
   const shown = textarea.join(' ').trim()
@@ -53,6 +70,6 @@ export function readOpenCodeComposerDraft(context: TerminalCursorContext): strin
     cursorLine === 1 &&
     textarea.every(Boolean) &&
     !context.beforeCursor.slice(column + OPENCODE_BOX_GUTTER.length).trim() &&
-    OPENCODE_PLACEHOLDER.test(shown)
-  return shown && !placeholder ? shown : null
+    (agent === 'kilo' ? KILO_PLACEHOLDER : OPENCODE_PLACEHOLDER).test(shown)
+  return placeholder ? '' : shown
 }

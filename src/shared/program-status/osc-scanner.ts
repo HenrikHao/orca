@@ -5,6 +5,7 @@ import {
   type ProgramStatusMessage
 } from './protocol'
 import { ownRetainedString } from '../text/own-retained-string'
+import { KILO_ACTIVITY_OSC_PREFIX, parseKiloActivity } from './kilo-activity'
 
 /** Everything in a PTY stream that touches OSC 7501 records, in byte order. `offset` is the index
  *  in the chunk just past the sequence (0 when it ended inside carried bytes). */
@@ -16,7 +17,13 @@ type ProgramStatusStreamEvent =
 // Why these two: the spec ties record lifetime to a new shell prompt (OSC 133 A) and a full reset (RIS).
 const PROMPT_START_MARKER = '\x1b]133;A'
 const FULL_RESET_MARKER = '\x1bc'
-const MARKERS = [PROGRAM_STATUS_OSC_PREFIX, PROMPT_START_MARKER, FULL_RESET_MARKER] as const
+const MARKERS = [
+  PROGRAM_STATUS_OSC_PREFIX,
+  KILO_ACTIVITY_OSC_PREFIX,
+  PROMPT_START_MARKER,
+  FULL_RESET_MARKER
+] as const
+const MAX_MARKER_LENGTH = KILO_ACTIVITY_OSC_PREFIX.length
 /** UTF-16 units never outnumber UTF-8 bytes, so this bounds buffering; the parser enforces the byte cap. */
 const MAX_BODY_LENGTH = PROGRAM_STATUS_MAX_BODY_BYTES
 /** Bounds the `;key=value` options a prompt-start mark may carry before its terminator. */
@@ -25,7 +32,7 @@ const MAX_PROMPT_START_OPTIONS_LENGTH = 512
 /** Longest suffix of `data` that could still grow into a marker. */
 function markerPrefixCarry(data: string): string {
   const lastEsc = data.lastIndexOf('\x1b')
-  if (lastEsc === -1 || data.length - lastEsc >= PROGRAM_STATUS_OSC_PREFIX.length) {
+  if (lastEsc === -1 || data.length - lastEsc >= MAX_MARKER_LENGTH) {
     return ''
   }
   const suffix = data.slice(lastEsc)
@@ -66,6 +73,7 @@ export function createProgramStatusOscScanner(): (data: string) => ProgramStatus
     if (
       pending.length === 0 &&
       !data.includes(PROGRAM_STATUS_OSC_PREFIX) &&
+      !data.includes(KILO_ACTIVITY_OSC_PREFIX) &&
       !data.includes(PROMPT_START_MARKER) &&
       !data.includes(FULL_RESET_MARKER)
     ) {
@@ -113,8 +121,9 @@ export function createProgramStatusOscScanner(): (data: string) => ProgramStatus
         cursor = afterMark
         continue
       }
-      if (!combined.startsWith(PROGRAM_STATUS_OSC_PREFIX, esc)) {
-        if (combined.length - esc < PROGRAM_STATUS_OSC_PREFIX.length) {
+      const kilo = combined.startsWith(KILO_ACTIVITY_OSC_PREFIX, esc)
+      if (!kilo && !combined.startsWith(PROGRAM_STATUS_OSC_PREFIX, esc)) {
+        if (combined.length - esc < MAX_MARKER_LENGTH) {
           pending = markerPrefixCarry(combined.slice(esc))
           if (pending.length > 0) {
             break
@@ -123,11 +132,13 @@ export function createProgramStatusOscScanner(): (data: string) => ProgramStatus
         cursor = esc + 1
         continue
       }
-      const bodyStart = esc + PROGRAM_STATUS_OSC_PREFIX.length
-      const terminator = findOscTerminator(combined, bodyStart, bodyStart + MAX_BODY_LENGTH + 1)
+      const bodyStart =
+        esc + (kilo ? KILO_ACTIVITY_OSC_PREFIX.length : PROGRAM_STATUS_OSC_PREFIX.length)
+      const maxBodyLength = kilo ? 24 : MAX_BODY_LENGTH
+      const terminator = findOscTerminator(combined, bodyStart, bodyStart + maxBodyLength + 1)
       if (terminator === null) {
         // Why +1: a trailing ESC may open the ST of a body already at the cap.
-        const retainable = MAX_BODY_LENGTH + (combined.endsWith('\x1b') ? 1 : 0)
+        const retainable = maxBodyLength + (combined.endsWith('\x1b') ? 1 : 0)
         if (combined.length - bodyStart <= retainable) {
           // Own the partial frame so it stops pinning the chunk it was sliced from.
           pending = ownRetainedString(combined.slice(esc))
@@ -138,9 +149,8 @@ export function createProgramStatusOscScanner(): (data: string) => ProgramStatus
         continue
       }
       cursor = terminator.index + terminator.length
-      const message = terminator.aborted
-        ? null
-        : parseProgramStatusBody(combined.slice(bodyStart, terminator.index))
+      const parse = kilo ? parseKiloActivity : parseProgramStatusBody
+      const message = terminator.aborted ? null : parse(combined.slice(bodyStart, terminator.index))
       if (message) {
         events.push({ ...message, offset: offsetOf(cursor) })
       }
